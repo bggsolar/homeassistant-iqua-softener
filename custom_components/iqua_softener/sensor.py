@@ -371,6 +371,15 @@ class IquaBaseSensor(SensorEntity, CoordinatorEntity[IquaSoftenerCoordinator], A
             serial_number=pwa,
             configuration_url=f"https://app.myiquaapp.com/devices/{self._device_uuid}",
         )
+    async def async_added_to_hass(self) -> None:
+        """Populate the state right away from the data of the first refresh.
+
+        Without this, sensors stayed "unknown" until the *second* poll
+        (15 minutes after a restart).
+        """
+        await super().async_added_to_hass()
+        if self.coordinator.data:
+            self.update_from_data(self.coordinator.data)
     @callback
     def _handle_coordinator_update(self) -> None:
         self.update_from_data(self.coordinator.data or {})
@@ -747,12 +756,16 @@ class IquaDailyCounterSensor(IquaDerivedBaseSensor, RestoreEntity):
         self._source = source  # 'house' | 'soft' | 'delta'
         self._start_total: Optional[float] = None
         self._start_date: Optional[str] = None  # ISO date
+        self._restored: bool = False
     async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
+        # Restore the start-of-day total *before* the first update, otherwise
+        # the daily value would restart from 0 after every HA restart.
         last = await self.async_get_last_state()
         if last and last.attributes:
             self._start_total = _parse_optional_float(last.attributes.get("start_total"))
             self._start_date = last.attributes.get("start_date")
+        self._restored = True
+        await super().async_added_to_hass()
     def _today_iso(self) -> str:
         return dt_util.as_local(dt_util.utcnow()).date().isoformat()
     def _current_total(self) -> Optional[float]:
@@ -770,6 +783,11 @@ class IquaDailyCounterSensor(IquaDerivedBaseSensor, RestoreEntity):
     def update_from_data(self, data: Dict[str, Any]) -> None:
         self._calc_status = "enabled"
         self._calc_reason = "ok"
+        if not self._restored:
+            # Called by a dependent sensor before our state was restored:
+            # don't initialise the start-of-day total from the current value.
+            self._attr_native_value = None
+            return
         total = self._current_total()
         if total is None:
             # reason set by _read_house_total_l() if relevant
@@ -891,7 +909,7 @@ class IquaEffectiveHardnessSmoothedSensor(RestoreEntity, IquaDerivedBaseSensor):
         self._ewma_state = ewma_state
         self._tau_seconds = float(tau_seconds)
     async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
+        # Restore the EWMA state before the first update.
         last = await self.async_get_last_state()
         if last and last.state not in (None, "unknown", "unavailable"):
             try:
@@ -901,6 +919,7 @@ class IquaEffectiveHardnessSmoothedSensor(RestoreEntity, IquaDerivedBaseSensor):
                 self._ewma_state["ts"] = datetime.utcnow().timestamp()
             except Exception:
                 pass
+        await super().async_added_to_hass()
     def update_from_data(self, data: Dict[str, Any]) -> None:
         """Update the EWMA-smoothed effective hardness.
         Uses *interval* mixing ratio based on delta volumes between coordinator polls:
