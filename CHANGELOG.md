@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.5.1
+- Fix: Sensors are populated directly from the first refresh after (re)start. Before, they stayed "unknown" until the next poll (now 15 minutes).
+- Fix: Daily counters and the smoothed hardness restore their state before the first update (daily values no longer restart at 0 after an HA restart).
+
 ## 2.5.0
 - Change: Default polling interval 15 minutes (shorter intervals get the IP blocked by the iQua cloud).
 - Change: Default raw water hardness 12.0 °dH.

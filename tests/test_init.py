@@ -110,3 +110,15 @@ async def test_raw_hardness_default_seeded(hass, mock_sync_update):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert entry.options[CONF_RAW_HARDNESS_DH] == 12.0
+
+
+async def test_sensors_have_values_right_after_setup(hass, mock_sync_update):
+    """Sensors must be populated from the first refresh, not only after the next poll."""
+    entry = _entry(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    ent_reg = er.async_get(hass)
+    entity_id = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{DEVICE_UUID}_treated_water_total_l")
+    assert entity_id is not None
+    assert hass.states.get(entity_id).state == "100000.0"
