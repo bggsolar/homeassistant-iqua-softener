@@ -8,8 +8,6 @@
   "documentation": "https://github.com/bggsolar/homeassistant-iqua-softener",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/bggsolar/homeassistant-iqua-softener/issues",
-  "requirements": [
-    "requests>=2.31.0"
-  ],
+  "requirements": [],
   "version": "2.5.0"
 }
