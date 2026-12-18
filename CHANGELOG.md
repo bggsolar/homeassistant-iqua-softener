@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.5.2
+- Fix: Derived sensors (house meter, mixing, effective hardness, sodium) recalculate as soon as the house water meter reports after an HA restart, instead of staying "unknown" until the next iQua poll (15 min).
+
 ## 2.5.1
 - Fix: Sensors are populated directly from the first refresh after (re)start. Before, they stayed "unknown" until the next poll (now 15 minutes).
 - Fix: Daily counters and the smoothed hardness restore their state before the first update (daily values no longer restart at 0 after an HA restart).
