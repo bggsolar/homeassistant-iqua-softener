@@ -60,6 +60,9 @@ def _opt_float(value: Any) -> float | None:
         raise vol.Invalid("not_a_number") from err
 
 
+DESCRIPTION_PLACEHOLDERS = {"devices_url": "https://app.myiquaapp.com/devices/<UUID>"}
+
+
 class InvalidAuth(Exception):
     """Credentials rejected by the iQua cloud."""
 
@@ -115,6 +118,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if errors:
                 return self.async_show_form(
                     step_id="user",
+                    description_placeholders=DESCRIPTION_PLACEHOLDERS,
                     data_schema=self.add_suggested_values_to_schema(STEP_USER_SCHEMA, user_input),
                     errors=errors,
                 )
@@ -132,6 +136,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="user",
+            description_placeholders=DESCRIPTION_PLACEHOLDERS,
             data_schema=STEP_USER_SCHEMA,
             errors=errors,
         )

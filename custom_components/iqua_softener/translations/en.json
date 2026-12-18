@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "iQua Softener",
-        "description": "Enter your iQua (myiquaapp.com) credentials and the device UUID from the web app URL (https://app.myiquaapp.com/devices/DEVICE-UUID).",
+        "description": "Enter your iQua credentials and the device UUID. You find the UUID at the end of the device URL in the iQua web app: {devices_url}",
         "data": {
           "email": "Email",
           "password": "Password",
