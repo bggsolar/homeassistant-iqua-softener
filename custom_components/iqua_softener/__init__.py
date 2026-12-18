@@ -5,15 +5,23 @@ import re
 
 from homeassistant import config_entries, core
 from homeassistant.helpers import device_registry as dr
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError, ConfigEntryNotReady
 
 from .const import (
     DOMAIN,
     CONF_EMAIL,
     CONF_PASSWORD,
     CONF_DEVICE_UUID,
+    CONF_RAW_HARDNESS_DH,
+    CONF_SOFTENED_HARDNESS_DH,
+    CONF_RAW_SODIUM_MG_L,
+    DEFAULT_RAW_HARDNESS_DH,
+    DEFAULT_SOFTENED_HARDNESS_DH,
+    DEFAULT_RAW_SODIUM_MG_L,
+    LIVE_OPTION_KEYS,
 )
 from .coordinator import IquaSoftenerCoordinator
+from .number import _cloud_hardness_dh_from_kv, _get_opt_float
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -89,6 +97,7 @@ async def async_setup_entry(hass: core.HomeAssistant, entry: config_entries.Conf
         password=str(password),
         device_uuid=str(device_uuid),
     )
+    coordinator.iqua_entry = entry
     # Store coordinator for platforms
     hass.data[DOMAIN][entry.entry_id] = {
         "coordinator": coordinator,
@@ -99,13 +108,24 @@ async def async_setup_entry(hass: core.HomeAssistant, entry: config_entries.Conf
     try:
         await coordinator.async_load_baseline()
         await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryAuthFailed:
+        # Wrong credentials -> HA starts the re-authentication flow
+        raise
     except Exception as err:
         # Temporary API/network issues -> retry
         _LOGGER.warning("iQua Softener not ready yet: %s", err)
         raise ConfigEntryNotReady from err
 
 
+    # Seed defaults for the user-tunable values *before* the platforms read them,
+    # so the Number entities and sensors start with consistent values.
+    _seed_default_options(hass, entry, coordinator)
+    hass.data[DOMAIN][entry.entry_id]["options_snapshot"] = dict(entry.options or {})
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # React to option changes (options flow and Number entities).
+    entry.async_on_unload(entry.add_update_listener(options_update_listener))
 
 # After platforms are set up, the Device Registry entry exists.
     # Keep the config entry title as "iQua <uuid>" (stable), but rename the *device* in HA
@@ -137,17 +157,60 @@ async def async_setup_entry(hass: core.HomeAssistant, entry: config_entries.Conf
     return True
 
 
+def _seed_default_options(
+    hass: core.HomeAssistant, entry: config_entries.ConfigEntry, coordinator: IquaSoftenerCoordinator
+) -> None:
+    """Make sure hardness/sodium options exist (Number entities persist there)."""
+    opts = dict(entry.options or {})
+    changed = False
+
+    if _get_opt_float(opts.get(CONF_RAW_HARDNESS_DH)) is None:
+        cloud_dh = None
+        try:
+            kv = (coordinator.data or {}).get("kv") or {}
+            if isinstance(kv, dict):
+                cloud_dh = _cloud_hardness_dh_from_kv(kv)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Failed to derive cloud hardness default: %s", err)
+        opts[CONF_RAW_HARDNESS_DH] = cloud_dh if cloud_dh is not None else DEFAULT_RAW_HARDNESS_DH
+        changed = True
+
+    if _get_opt_float(opts.get(CONF_SOFTENED_HARDNESS_DH)) is None:
+        opts[CONF_SOFTENED_HARDNESS_DH] = DEFAULT_SOFTENED_HARDNESS_DH
+        changed = True
+
+    if _get_opt_float(opts.get(CONF_RAW_SODIUM_MG_L)) is None:
+        opts[CONF_RAW_SODIUM_MG_L] = DEFAULT_RAW_SODIUM_MG_L
+        changed = True
+
+    if changed:
+        hass.config_entries.async_update_entry(entry, options=opts)
+
+
 async def options_update_listener(hass: core.HomeAssistant, entry: config_entries.ConfigEntry) -> None:
+    """Handle option changes.
+
+    Values that entities read live (hardness, sodium, regen self-consumption)
+    only need an entity refresh. Everything else (credentials, house meter)
+    requires a reload.
+    """
+    entry_data = hass.data.get(DOMAIN, {}).get(entry.entry_id) or {}
+    old = entry_data.get("options_snapshot") or {}
+    new = dict(entry.options or {})
+    entry_data["options_snapshot"] = new
+
+    changed = {k for k in set(old) | set(new) if old.get(k) != new.get(k)}
+    if changed and changed.issubset(set(LIVE_OPTION_KEYS)):
+        coordinator = entry_data.get("coordinator")
+        if coordinator is not None:
+            coordinator.async_update_listeners()
+            return
+
     await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: core.HomeAssistant, entry: config_entries.ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-
-    entry_data = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
-    unsub = entry_data.get("unsub_options_update_listener")
-    if callable(unsub):
-        unsub()
 
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id, None)

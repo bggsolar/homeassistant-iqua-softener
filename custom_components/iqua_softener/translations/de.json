@@ -1,4 +1,54 @@
 {
+  "config": {
+    "step": {
+      "user": {
+        "title": "iQua Softener",
+        "description": "Gib deine iQua-Zugangsdaten (myiquaapp.com) und die Geräte-UUID aus der URL der Web-App an (https://app.myiquaapp.com/devices/<UUID>).",
+        "data": {
+          "email": "E-Mail",
+          "password": "Passwort",
+          "device_uuid": "Geräte-UUID"
+        }
+      },
+      "reauth_confirm": {
+        "title": "iQua neu anmelden",
+        "description": "Die iQua-Cloud hat die gespeicherten Zugangsdaten für Gerät {device_uuid} abgelehnt. Bitte gib deine aktuellen Zugangsdaten ein.",
+        "data": {
+          "email": "E-Mail",
+          "password": "Passwort"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "E-Mail oder Passwort ist falsch.",
+      "cannot_connect": "Die iQua-Cloud ist nicht erreichbar. Bitte später erneut versuchen.",
+      "unknown": "Unerwarteter Fehler, siehe Log."
+    },
+    "abort": {
+      "already_configured": "Dieses Gerät ist bereits eingerichtet.",
+      "reauth_successful": "Neuanmeldung erfolgreich."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Optionen",
+        "description": "Zugangsdaten und optionale Zusatzberechnungen (Hauszähler, Tageswerte, Verschnitt). Härte und Natrium stellst du über die Konfigurations-Entitäten des Geräts ein.",
+        "data": {
+          "email": "E-Mail",
+          "password": "Passwort",
+          "device_uuid": "Geräte-UUID",
+          "house_watermeter_entity": "Wasserzähler Haus (Sensor)",
+          "house_watermeter_unit_mode": "Einheit Hauszähler",
+          "house_watermeter_factor": "Faktor zu Liter (nur bei Einheit = factor)",
+          "regen_self_consumption_l": "Eigenverbrauch pro Regeneration (Liter)"
+        }
+      }
+    },
+    "error": {
+      "invalid_house_factor": "Bitte einen gültigen Faktor > 0 angeben (nur bei Einheit = factor)."
+    }
+  },
   "entity": {
     "binary_sensor": {
       "regeneration_running": {
@@ -190,15 +240,6 @@
       },
       "water_totalizer_l": {
         "name": "Wasserzähler (gesamt)"
-      }
-    }
-  },
-  "options": {
-    "step": {
-      "init": {
-        "data": {
-          "regen_self_consumption_l": "Eigenverbrauch pro Regeneration (Liter)"
-        }
       }
     }
   }

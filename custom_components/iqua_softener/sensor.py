@@ -701,8 +701,10 @@ class IquaDerivedBaseSensor(IquaBaseSensor):
         - raw hardness is required (°dH)
         - soft water hardness defaults to 0.0 °dH if not configured
         """
-        raw = _parse_optional_float(self._raw_hardness_opt)
-        soft = _parse_optional_float(self._soft_hardness_opt)
+        # Read live from config entry options (Number entities write there),
+        # fall back to the values passed at setup.
+        raw = _parse_optional_float(self.coordinator.get_option(CONF_RAW_HARDNESS_DH, self._raw_hardness_opt))
+        soft = _parse_optional_float(self.coordinator.get_option(CONF_SOFTENED_HARDNESS_DH, self._soft_hardness_opt))
         if raw is None:
             return None, None, "missing_raw_hardness"
         if soft is None:
@@ -710,6 +712,11 @@ class IquaDerivedBaseSensor(IquaBaseSensor):
         if raw < 0 or soft < 0:
             return None, None, "invalid_hardness"
         return raw, soft, None
+    @property
+    def _regen_self_consumption_l(self) -> float:
+        default = getattr(self, "_regen_self_consumption_default", DEFAULT_REGEN_SELF_CONSUMPTION_L)
+        v = _parse_optional_float(self.coordinator.get_option(CONF_REGEN_SELF_CONSUMPTION_L, default))
+        return float(v) if v is not None and v >= 0 else float(default)
     def _base_attrs(self) -> dict[str, Any]:
         return {
             "calc_status": self._calc_status,
@@ -787,7 +794,7 @@ class IquaTreatedHardnessDailySensor(IquaDerivedBaseSensor):
         super().__init__(*args, **kwargs)
         self._house_daily = house_daily
         self._delta_daily = delta_daily
-        self._regen_self_consumption_l = float(regen_self_consumption_l)
+        self._regen_self_consumption_default = float(regen_self_consumption_l)
     def update_from_data(self, data: Dict[str, Any]) -> None:
         """Compute effective outlet hardness for today's water usage.
         Daily-baseline guard:
@@ -818,7 +825,6 @@ class IquaTreatedHardnessDailySensor(IquaDerivedBaseSensor):
         delta_today = _parse_optional_float(self._delta_daily.native_value)
         # Regeneration self-consumption correction: water used during regeneration is not delivered at taps.
         # If a regeneration ended today, subtract a configurable volume from the house-today denominator.
-        house_today_raw = house_today
         try:
             last_end = getattr(self.coordinator, '_last_regen_end', None)
             if last_end is not None and hasattr(last_end, 'date') and last_end.date() == dt_util.as_local(dt_util.utcnow()).date():
@@ -1104,7 +1110,11 @@ class IquaEffectiveSodiumSensor(IquaDerivedBaseSensor):
         self._house_daily = house_daily
         self._delta_daily = delta_daily
         self._ewma_state = ewma_state
-        self._raw_sodium_mg_l = float(raw_sodium_mg_l)
+        self._raw_sodium_default = float(raw_sodium_mg_l)
+    @property
+    def _raw_sodium_mg_l(self) -> float:
+        v = _parse_optional_float(self.coordinator.get_option(CONF_RAW_SODIUM_MG_L, self._raw_sodium_default))
+        return float(v) if v is not None else float(self._raw_sodium_default)
     def update_from_data(self, data: Dict[str, Any]) -> None:
         self._calc_status = "enabled"
         self._calc_reason = "ok"
@@ -1154,7 +1164,7 @@ class IquaRawFractionDailySensor(IquaDerivedBaseSensor):
         super().__init__(*args, **kwargs)
         self._house_daily = house_daily
         self._delta_daily = delta_daily
-        self._regen_self_consumption_l = float(regen_self_consumption_l)
+        self._regen_self_consumption_default = float(regen_self_consumption_l)
     def update_from_data(self, data: Dict[str, Any]) -> None:
         self._calc_status = "enabled"
         self._calc_reason = "ok"
@@ -1203,7 +1213,7 @@ class IquaSoftenedFractionDailySensor(IquaDerivedBaseSensor):
         super().__init__(*args, **kwargs)
         self._house_daily = house_daily
         self._delta_daily = delta_daily
-        self._regen_self_consumption_l = float(regen_self_consumption_l)
+        self._regen_self_consumption_default = float(regen_self_consumption_l)
     def update_from_data(self, data: Dict[str, Any]) -> None:
         self._calc_status = "enabled"
         self._calc_reason = "ok"
@@ -1264,7 +1274,7 @@ async def async_setup_entry(
     # Shared EWMA runtime state (in-memory). Smoothed sensor restores its last value on startup.
     entry_runtime = hass.data.setdefault(DOMAIN, {}).setdefault(config_entry.entry_id, {})
     ewma_state = entry_runtime.setdefault("ewma", {}).setdefault("effective_hardness", {"value": None, "ts": None})
-    # Provide a sensible default for raw hardness (user requested: 22.2 °dH).
+    # Provide a sensible default for raw hardness (DEFAULT_RAW_HARDNESS_DH).
     # Rest hardness remains optional; if missing/invalid, treated hardness calculation is disabled.
     if raw_hardness_dh in (None, ""):
         raw_hardness_dh = DEFAULT_RAW_HARDNESS_DH
