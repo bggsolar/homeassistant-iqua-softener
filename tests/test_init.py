@@ -122,3 +122,19 @@ async def test_sensors_have_values_right_after_setup(hass, mock_sync_update):
     entity_id = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{DEVICE_UUID}_treated_water_total_l")
     assert entity_id is not None
     assert hass.states.get(entity_id).state == "100000.0"
+
+
+async def test_house_meter_available_later_recovers(hass, mock_sync_update):
+    """House meter reporting after the first poll must not leave sensors unknown for 15 min."""
+    entry = _entry(hass, house_watermeter_entity="sensor.watermeter_value", house_watermeter_unit_mode="auto")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    ent_reg = er.async_get(hass)
+    house_id = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{DEVICE_UUID}_house_water_total_l")
+    assert hass.states.get(house_id).state == "unknown"
+
+    # Meter reports for the first time (no iQua poll in between)
+    hass.states.async_set("sensor.watermeter_value", "657.628", {"unit_of_measurement": "m³"})
+    await hass.async_block_till_done()
+    assert hass.states.get(house_id).state == "657628.0"

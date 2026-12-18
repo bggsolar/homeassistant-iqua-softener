@@ -13,7 +13,8 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import PERCENTAGE, UnitOfMass, UnitOfVolume, UnitOfTime
-from homeassistant.core import callback
+from homeassistant.core import Event, EventStateChangedData, callback
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -684,6 +685,31 @@ class IquaDerivedBaseSensor(IquaBaseSensor):
         self._calc_status: str = "disabled"
         self._calc_reason: str = "missing_inputs"
         self._factor_used: Optional[float] = None
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self._house_entity_id:
+            # The house meter (e.g. an AI-on-the-edge meter) may only report
+            # minutes after HA started. Without this, derived sensors stayed
+            # "unknown" until the next iQua poll (15 min).
+            self.async_on_remove(
+                async_track_state_change_event(
+                    self.hass, [self._house_entity_id], self._handle_house_meter_change
+                )
+            )
+    @callback
+    def _handle_house_meter_change(self, event: Event[EventStateChangedData]) -> None:
+        """Recalculate when the house meter becomes usable after a failed read.
+
+        Only recovers from a failed read; regular updates stay on the iQua
+        poll so house and softener totals are sampled at the same moment.
+        """
+        if self._calc_status != "disabled" or not self.coordinator.data:
+            return
+        new_state = event.data.get("new_state")
+        if new_state is None or _to_float(new_state.state) is None:
+            return
+        self.update_from_data(self.coordinator.data)
+        self.async_write_ha_state()
     def _read_house_total_l(self) -> Optional[float]:
         v, factor_used, reason = _house_total_liters(
             self.hass,
