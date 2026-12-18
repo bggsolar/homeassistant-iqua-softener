@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional, Tuple
 import requests
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -35,8 +36,8 @@ def _to_float(val):
 _STORAGE_VERSION = 2
 _STORAGE_KEY_FMT = f"{DOMAIN}_baseline_{'{'}device_uuid{'}'}"
 
-# Polling interval: 15 minutes
-UPDATE_INTERVAL = timedelta(minutes=5)
+# Polling interval: 15 minutes (shorter intervals get the client IP blocked by the iQua cloud)
+UPDATE_INTERVAL = timedelta(minutes=15)
 
 DEFAULT_API_BASE_URL = "https://api.myiquaapp.com/v1"
 DEFAULT_APP_ORIGIN = "https://app.myiquaapp.com"
@@ -263,6 +264,22 @@ class IquaSoftenerCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         self._net_warned_at: float = 0.0
         self._rl_backoff_s: float = 0.0  # last computed backoff duration (seconds)
         self._rl_hits: int = 0  # consecutive 429 hits (for exponential backoff)
+
+        # Set by __init__.async_setup_entry. Entities read user-tunable values
+        # (hardness, sodium, regen self-consumption) live through get_option(),
+        # so changing them does not require a reload.
+        self.iqua_entry = None
+
+    def get_option(self, key: str, default: Any = None) -> Any:
+        """Return current config entry option (options override data)."""
+        entry = self.iqua_entry
+        if entry is None:
+            return default
+        if entry.options and entry.options.get(key) not in (None, ""):
+            return entry.options.get(key)
+        if entry.data and entry.data.get(key) not in (None, ""):
+            return entry.data.get(key)
+        return default
 
 
     async def async_load_baseline(self) -> None:
@@ -733,223 +750,223 @@ class IquaSoftenerCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             kv["calculated.treated_used_since_regen_l"] = used_since_regen
             kv["calculated.treated_capacity_remaining_l"] = remaining_l
             kv["calculated.treated_capacity_remaining_percent"] = (remaining_l / total_l) * 100.0 if total_l > 0 else None
-
-            # Derived metrics (local) based on persisted history
-            now_dt = dt_util.now()
-
-            # Prefer cloud 'enriched' days_since_last_recharge when present (it is not always included).
-            cloud_days_since = None
-            # Try explicit known keys first
-            for k in (
-                "enriched_data.days_since_last_recharge",
-                "enriched.days_since_last_recharge",
-                "enriched.days_since_last_recharge_days",
-                "enriched_data.days_since_last_recharge_days",
-                "days_since_last_recharge",
-                "days_since_last_recharge_days",
-                # Some payloads expose the authoritative value under "regenerations".
-                "regenerations.time_since_last_recharge_days",
-                "regenerations.days_since_last_recharge_days",
-            ):
-                if kv.get(k) is not None:
-                    cloud_days_since = kv.get(k)
-                    break
-            # As a fallback, scan for any key that contains 'days_since_last_recharge'
-            # As a fallback, scan ONLY enriched keys for any path that contains 'days_since_last_recharge'.
-            # (Do not pick up local/calculated keys, which can be fractional and drift.)
-            if cloud_days_since is None:
-                for k, v in kv.items():
-                    if (
-                        isinstance(k, str)
-                        and v is not None
-                        and "days_since_last_recharge" in k
-                        and (k.startswith("enriched") or k.startswith("enriched_data") or k == "days_since_last_recharge")
-                    ):
-                        cloud_days_since = v
-                        break
-            try:
-                cloud_days_since_f = _to_float(cloud_days_since) if cloud_days_since is not None else None
-            except Exception:
-                cloud_days_since_f = None
-
-            if self._last_regen_end is None:
-                cloud_days = kv.get("regenerations.time_since_last_recharge_days")
-                try:
-                    cloud_days_f = float(cloud_days) if cloud_days is not None else None
-                except Exception:
-                    cloud_days_f = None
-                if cloud_days_f is not None:
-                    self._last_regen_end = now_dt - timedelta(days=cloud_days_f)
-                    # Do not backfill full history; just seed last_regen_end for immediate availability.
-                    await self._async_save_baseline()
-
-
-
-            # If the enriched cloud counter is present, we can also detect a recharge event by a drop in this value.
-            if cloud_days_since_f is not None:
-                prev_cloud = getattr(self, "_cloud_days_since_last_recharge_prev", None)
-                # Store current for next cycle
-                self._cloud_days_since_last_recharge_prev = cloud_days_since_f
-                # A significant drop indicates a new recharge just completed.
-                if prev_cloud is not None and cloud_days_since_f + 0.5 < float(prev_cloud):
-                    _LOGGER.debug(
-                        "Detected recharge event via days_since_last_recharge drop: %.2f -> %.2f",
-                        float(prev_cloud), float(cloud_days_since_f)
-                    )
-                    # Reset local regen timestamp and history
-                    self._last_regen_end = now_dt
-                    self._regen_end_history.append(now_dt)
-                    self._regen_end_history = self._regen_end_history[-30:]
-                    # Reset capacity-delta baseline so remaining capacity starts fresh after recharge
-                    if total_l is not None and treated_total_l is not None:
-                        try:
-                            self._capacity_remaining_l = float(total_l)
-                            self._water_total_last_l = float(treated_total_l)
-                            self._capacity_ist_ready = True
-                        except Exception:
-                            pass
-                    await self._async_save_baseline()
-
-            if self._last_regen_end is not None or cloud_days_since_f is not None:
-                try:
-                    if cloud_days_since_f is not None:
-                        # Prefer authoritative cloud/enriched counter when present
-                        kv["calculated.days_since_last_regen_days"] = max(0, int(_to_float(cloud_days_since_f)))
-                        # Keep local timestamp in sync for any other calculations that rely on it
-                        self._last_regen_end = now_dt - timedelta(days=_to_float(cloud_days_since_f))
-                    else:
-                        days = (now_dt - self._last_regen_end).total_seconds() / 86400.0
-                        kv["calculated.days_since_last_regen_days"] = max(0.0, days)
-                except Exception:
-                    kv["calculated.days_since_last_regen_days"] = None
-
-            # Average daily use (7d default)
-            if self._daily_usage_history:
-                hist = [it for it in self._daily_usage_history if isinstance(it, dict) and it.get("liters") is not None]
-                last7 = [float(it["liters"]) for it in hist[-7:]]
-                kv["calculated.average_daily_use_l"] = (sum(last7) / len(last7)) if last7 else None
-                if kv.get("calculated.average_daily_use_l") is None:
-                    cloud_avg = kv.get("water_usage.average_daily_use")
-                    try:
-                        kv["calculated.average_daily_use_l"] = float(cloud_avg) if cloud_avg is not None else None
-                    except Exception:
-                        kv["calculated.average_daily_use_l"] = None
-
-                last14 = [float(it["liters"]) for it in hist[-14:]]
-                kv["calculated.average_daily_use_l_14d"] = (sum(last14) / len(last14)) if last14 else None
-                last30 = [float(it["liters"]) for it in hist[-30:]]
-                kv["calculated.average_daily_use_l_30d"] = (sum(last30) / len(last30)) if last30 else None
-
-
-            # Ensure avg daily use is available even without local history
-            if kv.get("calculated.average_daily_use_l") is None:
-                kv["calculated.average_daily_use_l"] = _to_float(kv.get("water_usage.average_daily_use"))
-
-            # Restart fallback / baseline bootstrap:
-            # If we are not IST-ready yet, try to bootstrap a plausible remaining-capacity value from
-            # the cloud-enriched days_since_last_recharge and the device's treated-water 'today' counter.
-            #
-            # Why: On fresh installs / after restarts, we may not have an internal delta baseline yet.
-            # The enriched counter is authoritative when present (and integer-like), but it is not always included.
-            try:
-                if (not self._capacity_ist_ready) and (cloud_days_since_f is not None):
-                    total_l_now = kv.get("calculated.treated_capacity_total_l")
-                    try:
-                        total_l_now_f = float(total_l_now) if total_l_now is not None else None
-                    except Exception:
-                        total_l_now_f = None
-
-                    if total_l_now_f is not None and total_l_now_f > 0:
-                        days_f = _to_float(cloud_days_since_f)
-                        # Only apply when regeneration is not in progress (0 means in/just after recharge).
-                        if days_f >= 1.0:
-                            # Today's treated usage from device counter (liters).
-                            treated_today = kv.get("water_usage.water_today")
-                            try:
-                                treated_today_f = float(treated_today) if treated_today is not None else 0.0
-                            except Exception:
-                                treated_today_f = 0.0
-
-                            # Optional average daily treated usage (persisted local history).
-                            avg_day = kv.get("calculated.average_daily_use_l")
-                            try:
-                                avg_day_f = float(avg_day) if avg_day is not None else None
-                            except Exception:
-                                avg_day_f = None
-
-                            # Estimate used since last regen:
-                            # - Always subtract today's treated usage
-                            # - If we have an average and days>1, also subtract (days-1)*avg
-                            est_used = max(0.0, treated_today_f)
-                            if days_f > 1.0 and avg_day_f is not None and avg_day_f >= 0:
-                                est_used += max(0.0, (days_f - 1.0)) * avg_day_f
-
-                            remaining_est = max(0.0, min(total_l_now_f, total_l_now_f - est_used))
-
-                            # Publish estimate for sensors and bootstrap delta tracking.
-                            kv["calculated.treated_capacity_remaining_l"] = remaining_est
-                            kv["calculated.treated_capacity_remaining_percent"] = (remaining_est / total_l_now_f) * 100.0
-                            kv["calculated.treated_capacity_remaining_is_estimate"] = True
-
-                            # Bootstrap internal IST tracking so we can start subtracting deltas immediately.
-                            self._capacity_remaining_l = remaining_est
-                            self._capacity_ist_ready = True
-
-                            # Seed delta baseline from current treated_total counter (if present).
-                            if treated_total_l is not None:
-                                self._water_total_last_l = treated_total_l
-
-                                # Also seed an approximate regen baseline (for absolute fallback display),
-                                # only if we don't have one yet.
-                                if self._baseline_treated_total_l is None:
-                                    baseline_est = max(0.0, float(treated_total_l) - float(est_used))
-                                    self._baseline_treated_total_l = baseline_est
-
-                            await self._async_save_baseline()
-            except Exception:
-                pass
-
-            # Average days between regenerations
-            avg_days_between: float | None = None
-
-            # 1) Prefer local regeneration end history (last up to 5 intervals)
-            if len(self._regen_end_history) >= 2:
-                hist_ts = sorted([d for d in self._regen_end_history if d is not None])
-                diffs = [(hist_ts[i] - hist_ts[i - 1]).total_seconds() / 86400.0 for i in range(1, len(hist_ts))]
-                last_int = [d for d in diffs[-5:] if d is not None and d >= 0]
-                avg_days_between = (sum(last_int) / len(last_int)) if last_int else None
-
-            # 2) Fallback: derive from time-in-operation / total regenerations (cloud-provided counters)
-            if avg_days_between is None:
-                try:
-                    op_days = _to_float(kv.get("regenerations.time_in_operation_days"))
-                    reg_total = _to_float(kv.get("regenerations.total_regens"))
-                    if op_days is not None and reg_total is not None and reg_total > 0:
-                        avg_days_between = op_days / reg_total
-                except Exception:
-                    avg_days_between = None
-
-            # 3) Fallback: use cloud-provided average (if available)
-            if avg_days_between is None:
-                cloud_avg = None
-                for k in (
-                    "regenerations.average_days_between_recharge_days",
-                    "regenerations.average_days_between_regen_days",
-                    "enriched.average_days_between_recharge_days",
-                    "enriched_data.average_days_between_recharge_days",
-                ):
-                    if kv.get(k) is not None:
-                        cloud_avg = kv.get(k)
-                        break
-                try:
-                    avg_days_between = _to_float(cloud_avg)
-                except Exception:
-                    avg_days_between = None
-
-            kv["calculated.average_days_between_regen_days"] = avg_days_between
-
         elif self._baseline_treated_total_l is not None:
             kv["calculated.baseline_treated_total_l"] = self._baseline_treated_total_l
+
+        # Derived metrics (local) based on persisted history
+        now_dt = dt_util.now()
+
+        # Prefer cloud 'enriched' days_since_last_recharge when present (it is not always included).
+        cloud_days_since = None
+        # Try explicit known keys first
+        for k in (
+            "enriched_data.days_since_last_recharge",
+            "enriched.days_since_last_recharge",
+            "enriched.days_since_last_recharge_days",
+            "enriched_data.days_since_last_recharge_days",
+            "days_since_last_recharge",
+            "days_since_last_recharge_days",
+            # Some payloads expose the authoritative value under "regenerations".
+            "regenerations.time_since_last_recharge_days",
+            "regenerations.days_since_last_recharge_days",
+        ):
+            if kv.get(k) is not None:
+                cloud_days_since = kv.get(k)
+                break
+        # As a fallback, scan for any key that contains 'days_since_last_recharge'
+        # As a fallback, scan ONLY enriched keys for any path that contains 'days_since_last_recharge'.
+        # (Do not pick up local/calculated keys, which can be fractional and drift.)
+        if cloud_days_since is None:
+            for k, v in kv.items():
+                if (
+                    isinstance(k, str)
+                    and v is not None
+                    and "days_since_last_recharge" in k
+                    and (k.startswith("enriched") or k.startswith("enriched_data") or k == "days_since_last_recharge")
+                ):
+                    cloud_days_since = v
+                    break
+        try:
+            cloud_days_since_f = _to_float(cloud_days_since) if cloud_days_since is not None else None
+        except Exception:
+            cloud_days_since_f = None
+
+        if self._last_regen_end is None:
+            cloud_days = kv.get("regenerations.time_since_last_recharge_days")
+            try:
+                cloud_days_f = float(cloud_days) if cloud_days is not None else None
+            except Exception:
+                cloud_days_f = None
+            if cloud_days_f is not None:
+                self._last_regen_end = now_dt - timedelta(days=cloud_days_f)
+                # Do not backfill full history; just seed last_regen_end for immediate availability.
+                await self._async_save_baseline()
+
+
+
+        # If the enriched cloud counter is present, we can also detect a recharge event by a drop in this value.
+        if cloud_days_since_f is not None:
+            prev_cloud = getattr(self, "_cloud_days_since_last_recharge_prev", None)
+            # Store current for next cycle
+            self._cloud_days_since_last_recharge_prev = cloud_days_since_f
+            # A significant drop indicates a new recharge just completed.
+            if prev_cloud is not None and cloud_days_since_f + 0.5 < float(prev_cloud):
+                _LOGGER.debug(
+                    "Detected recharge event via days_since_last_recharge drop: %.2f -> %.2f",
+                    float(prev_cloud), float(cloud_days_since_f)
+                )
+                # Reset local regen timestamp and history
+                self._last_regen_end = now_dt
+                self._regen_end_history.append(now_dt)
+                self._regen_end_history = self._regen_end_history[-30:]
+                # Reset capacity-delta baseline so remaining capacity starts fresh after recharge
+                if total_l is not None and treated_total_l is not None:
+                    try:
+                        self._capacity_remaining_l = float(total_l)
+                        self._water_total_last_l = float(treated_total_l)
+                        self._capacity_ist_ready = True
+                    except Exception:
+                        pass
+                await self._async_save_baseline()
+
+        if self._last_regen_end is not None or cloud_days_since_f is not None:
+            try:
+                if cloud_days_since_f is not None:
+                    # Prefer authoritative cloud/enriched counter when present
+                    kv["calculated.days_since_last_regen_days"] = max(0, int(_to_float(cloud_days_since_f)))
+                    # Keep local timestamp in sync for any other calculations that rely on it
+                    self._last_regen_end = now_dt - timedelta(days=_to_float(cloud_days_since_f))
+                else:
+                    days = (now_dt - self._last_regen_end).total_seconds() / 86400.0
+                    kv["calculated.days_since_last_regen_days"] = max(0.0, days)
+            except Exception:
+                kv["calculated.days_since_last_regen_days"] = None
+
+        # Average daily use (7d default)
+        if self._daily_usage_history:
+            hist = [it for it in self._daily_usage_history if isinstance(it, dict) and it.get("liters") is not None]
+            last7 = [float(it["liters"]) for it in hist[-7:]]
+            kv["calculated.average_daily_use_l"] = (sum(last7) / len(last7)) if last7 else None
+            if kv.get("calculated.average_daily_use_l") is None:
+                cloud_avg = kv.get("water_usage.average_daily_use")
+                try:
+                    kv["calculated.average_daily_use_l"] = float(cloud_avg) if cloud_avg is not None else None
+                except Exception:
+                    kv["calculated.average_daily_use_l"] = None
+
+            last14 = [float(it["liters"]) for it in hist[-14:]]
+            kv["calculated.average_daily_use_l_14d"] = (sum(last14) / len(last14)) if last14 else None
+            last30 = [float(it["liters"]) for it in hist[-30:]]
+            kv["calculated.average_daily_use_l_30d"] = (sum(last30) / len(last30)) if last30 else None
+
+
+        # Ensure avg daily use is available even without local history
+        if kv.get("calculated.average_daily_use_l") is None:
+            kv["calculated.average_daily_use_l"] = _to_float(kv.get("water_usage.average_daily_use"))
+
+        # Restart fallback / baseline bootstrap:
+        # If we are not IST-ready yet, try to bootstrap a plausible remaining-capacity value from
+        # the cloud-enriched days_since_last_recharge and the device's treated-water 'today' counter.
+        #
+        # Why: On fresh installs / after restarts, we may not have an internal delta baseline yet.
+        # The enriched counter is authoritative when present (and integer-like), but it is not always included.
+        try:
+            if (not self._capacity_ist_ready) and (cloud_days_since_f is not None):
+                total_l_now = kv.get("calculated.treated_capacity_total_l")
+                try:
+                    total_l_now_f = float(total_l_now) if total_l_now is not None else None
+                except Exception:
+                    total_l_now_f = None
+
+                if total_l_now_f is not None and total_l_now_f > 0:
+                    days_f = _to_float(cloud_days_since_f)
+                    # Only apply when regeneration is not in progress (0 means in/just after recharge).
+                    if days_f >= 1.0:
+                        # Today's treated usage from device counter (liters).
+                        treated_today = kv.get("water_usage.water_today")
+                        try:
+                            treated_today_f = float(treated_today) if treated_today is not None else 0.0
+                        except Exception:
+                            treated_today_f = 0.0
+
+                        # Optional average daily treated usage (persisted local history).
+                        avg_day = kv.get("calculated.average_daily_use_l")
+                        try:
+                            avg_day_f = float(avg_day) if avg_day is not None else None
+                        except Exception:
+                            avg_day_f = None
+
+                        # Estimate used since last regen:
+                        # - Always subtract today's treated usage
+                        # - If we have an average and days>1, also subtract (days-1)*avg
+                        est_used = max(0.0, treated_today_f)
+                        if days_f > 1.0 and avg_day_f is not None and avg_day_f >= 0:
+                            est_used += max(0.0, (days_f - 1.0)) * avg_day_f
+
+                        remaining_est = max(0.0, min(total_l_now_f, total_l_now_f - est_used))
+
+                        # Publish estimate for sensors and bootstrap delta tracking.
+                        kv["calculated.treated_capacity_remaining_l"] = remaining_est
+                        kv["calculated.treated_capacity_remaining_percent"] = (remaining_est / total_l_now_f) * 100.0
+                        kv["calculated.treated_capacity_remaining_is_estimate"] = True
+
+                        # Bootstrap internal IST tracking so we can start subtracting deltas immediately.
+                        self._capacity_remaining_l = remaining_est
+                        self._capacity_ist_ready = True
+
+                        # Seed delta baseline from current treated_total counter (if present).
+                        if treated_total_l is not None:
+                            self._water_total_last_l = treated_total_l
+
+                            # Also seed an approximate regen baseline (for absolute fallback display),
+                            # only if we don't have one yet.
+                            if self._baseline_treated_total_l is None:
+                                baseline_est = max(0.0, float(treated_total_l) - float(est_used))
+                                self._baseline_treated_total_l = baseline_est
+
+                        await self._async_save_baseline()
+        except Exception:
+            pass
+
+        # Average days between regenerations
+        avg_days_between: float | None = None
+
+        # 1) Prefer local regeneration end history (last up to 5 intervals)
+        if len(self._regen_end_history) >= 2:
+            hist_ts = sorted([d for d in self._regen_end_history if d is not None])
+            diffs = [(hist_ts[i] - hist_ts[i - 1]).total_seconds() / 86400.0 for i in range(1, len(hist_ts))]
+            last_int = [d for d in diffs[-5:] if d is not None and d >= 0]
+            avg_days_between = (sum(last_int) / len(last_int)) if last_int else None
+
+        # 2) Fallback: derive from time-in-operation / total regenerations (cloud-provided counters)
+        if avg_days_between is None:
+            try:
+                op_days = _to_float(kv.get("regenerations.time_in_operation_days"))
+                reg_total = _to_float(kv.get("regenerations.total_regens"))
+                if op_days is not None and reg_total is not None and reg_total > 0:
+                    avg_days_between = op_days / reg_total
+            except Exception:
+                avg_days_between = None
+
+        # 3) Fallback: use cloud-provided average (if available)
+        if avg_days_between is None:
+            cloud_avg = None
+            for k in (
+                "regenerations.average_days_between_recharge_days",
+                "regenerations.average_days_between_regen_days",
+                "enriched.average_days_between_recharge_days",
+                "enriched_data.average_days_between_recharge_days",
+            ):
+                if kv.get(k) is not None:
+                    cloud_avg = kv.get(k)
+                    break
+            try:
+                avg_days_between = _to_float(cloud_avg)
+            except Exception:
+                avg_days_between = None
+
+        kv["calculated.average_days_between_regen_days"] = avg_days_between
+
     def _get_session(self) -> requests.Session:
         if self._session is None:
             self._session = requests.Session()
@@ -978,9 +995,11 @@ class IquaSoftenerCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             timeout=20,
         )
         if r.status_code == 401:
-            raise UpdateFailed("Authentication failed (401). Check email/password.")
+            # Wrong credentials: let Home Assistant start the re-authentication flow
+            # instead of retrying forever.
+            raise ConfigEntryAuthFailed("Authentication failed (401). Check email/password.")
         if r.status_code != 200:
-            raise UpdateFailed(f"Login failed: HTTP {r.status_code} ({r.text[:200]})")
+            raise UpdateFailed(f"Login failed: HTTP {r.status_code}")
 
         j = r.json()
         token = j.get("access_token")
@@ -1051,32 +1070,17 @@ class IquaSoftenerCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         self._rl_until = 0.0
         return r.json()
     def _fetch_web_sequence(self, device_uuid: str) -> dict[str, object]:
-        """Fetch additional device info via the same sequence as the web UI.
+        """Fetch additional device info (detail-or-summary + support/ease).
 
         Returns a dict with optional keys:
-          - device_or_summary
           - detail_or_summary
           - ease
+
+        The former pre-calls (GET /auth, GET /login) and /device-or-summary were
+        removed: their responses were never used and they only added load that
+        contributed to HTTP 429 throttling / IP blocking by the iQua cloud.
         """
         out: dict[str, object] = {}
-
-        # Pre-calls the web UI does (keep, as it seems to trigger server-side refresh)
-        try:
-            self._get("auth", use_token=True)
-        except Exception:
-            pass
-        try:
-            self._get("login", use_token=True)
-        except Exception:
-            pass
-
-        # Main payloads
-        try:
-            out["device_or_summary"] = self._get(
-                f"devices/{device_uuid}/device-or-summary", use_token=True
-            )
-        except Exception:
-            out["device_or_summary"] = None
 
         try:
             out["detail_or_summary"] = self._get(
@@ -1221,7 +1225,7 @@ class IquaSoftenerCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             data = await self.hass.async_add_executor_job(self._sync_update)
             await self._postprocess_calculations(data)
             return data
-        except UpdateFailed:
+        except (UpdateFailed, ConfigEntryAuthFailed):
             raise
         except requests.exceptions.RequestException as err:
             # Network/DNS hiccup: apply backoff to avoid repeated failing requests

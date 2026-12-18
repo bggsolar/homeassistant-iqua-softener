@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.5.0
+- Change: Default polling interval 15 minutes (shorter intervals get the IP blocked by the iQua cloud).
+- Change: Default raw water hardness 12.0 °dH.
+- Fix: Hardness, sodium and regeneration self-consumption changes apply immediately (options update listener; entities read values live, no reload needed).
+- Fix: Saving the options dialog no longer wipes hardness/sodium values; regeneration self-consumption is now actually stored.
+- Fix: "Days since last regeneration", "Avg daily use (calculated)" and "Avg days between regenerations (calculated)" are calculated in normal operation again (were only computed before capacity tracking was ready).
+- Fix: Cloud hardness in ppm is no longer divided by 17.1 when deriving the initial raw water hardness.
+- Feature: Credentials are validated in the config flow; re-authentication flow when the cloud rejects the login (HTTP 401).
+- Improvement: Fewer API requests per poll (removed unused GET /auth, GET /login and /device-or-summary).
+- Improvement: Config/options/re-auth translations (de/en), entity selector for the house meter can be cleared.
+- Maintenance: CI with hassfest, HACS validation and pytest; tests added; duplicate files removed from the component folder; README rewritten.
+
 ## 2.4.28.6
 - Fix: Pass and initialize regen_self_consumption_l for raw/softened daily fraction sensors.
 - Change: Default raw water hardness set to 8.0 °dH.

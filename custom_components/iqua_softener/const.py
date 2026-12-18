@@ -15,11 +15,11 @@ CONF_HOUSE_WATERMETER_UNIT_MODE = "house_watermeter_unit_mode"  # auto|m3|l|fact
 CONF_HOUSE_WATERMETER_FACTOR = "house_watermeter_factor"
 
 CONF_RAW_HARDNESS_DH = "raw_hardness_dh"
+
 CONF_SOFTENED_HARDNESS_DH = "softened_hardness_dh"
 
 # Default raw water hardness (°dH) used for the optional treated hardness calculation.
-# User requested default: 22.2 °dH
-DEFAULT_RAW_HARDNESS_DH = 8.0
+DEFAULT_RAW_HARDNESS_DH = 12.0
 DEFAULT_SOFTENED_HARDNESS_DH = 0.0  # assumed soft water hardness (°dH) if not specified
 
 HOUSE_UNIT_MODE_AUTO = "auto"
@@ -38,3 +38,11 @@ SODIUM_LIMIT_MG_L = 200.0  # German drinking water ordinance limit for sodium (m
 
 # EWMA smoothing (effective hardness & sodium) for stable values between polls
 EWMA_TAU_SECONDS = 60 * 60  # ~60 minutes time constant
+
+# Options read live by entities: changing only these does not reload the integration.
+LIVE_OPTION_KEYS = (
+    "raw_hardness_dh",
+    "softened_hardness_dh",
+    "raw_sodium_mg_l",
+    "regen_self_consumption_l",
+)

@@ -15,7 +15,6 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     DOMAIN,
-    CONF_DEVICE_UUID,
     CONF_RAW_HARDNESS_DH,
     CONF_SOFTENED_HARDNESS_DH,
     CONF_RAW_SODIUM_MG_L,
@@ -137,9 +136,13 @@ class IquaSodiumLimitBinarySensor(CoordinatorEntity[IquaSoftenerCoordinator], Bi
         ewma = entry_runtime.get("ewma", {}).get("effective_hardness", {})
         return _float(ewma.get("value"))
 
+    def _opt(self, key: str, fallback: Any) -> Any:
+        """Read the current option value (Number entities update options live)."""
+        return self.coordinator.get_option(key, fallback)
+
     def _read_hardness(self) -> tuple[Optional[float], Optional[float]]:
-        raw = _float(self._raw_hardness_opt)
-        soft = _float(self._soft_hardness_opt)
+        raw = _float(self._opt(CONF_RAW_HARDNESS_DH, self._raw_hardness_opt))
+        soft = _float(self._opt(CONF_SOFTENED_HARDNESS_DH, self._soft_hardness_opt))
         if soft is None:
             soft = 0.0
         return raw, soft
@@ -153,7 +156,7 @@ class IquaSodiumLimitBinarySensor(CoordinatorEntity[IquaSoftenerCoordinator], Bi
         if h_eff is None:
             return None
 
-        na_raw = _float(self._raw_sodium_opt)
+        na_raw = _float(self._opt(CONF_RAW_SODIUM_MG_L, self._raw_sodium_opt))
         if na_raw is None:
             na_raw = float(DEFAULT_RAW_SODIUM_MG_L)
 
@@ -165,7 +168,7 @@ class IquaSodiumLimitBinarySensor(CoordinatorEntity[IquaSoftenerCoordinator], Bi
     def extra_state_attributes(self) -> dict[str, Any]:
         raw_h, soft_h = self._read_hardness()
         h_eff = self._get_ewma_value()
-        na_raw = _float(self._raw_sodium_opt)
+        na_raw = _float(self._opt(CONF_RAW_SODIUM_MG_L, self._raw_sodium_opt))
         if na_raw is None:
             na_raw = float(DEFAULT_RAW_SODIUM_MG_L)
 

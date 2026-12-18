@@ -47,8 +47,8 @@ def _cloud_hardness_dh_from_kv(kv: dict[str, Any]) -> float | None:
     """Extract hardness from KV (same source as treated capacity calc) and convert to °dH.
 
     The cloud may provide hardness either as grains/gal (gpg) or ppm (mg/L CaCO3).
-    We follow the same heuristic as in sensor capacity calculation:
-      - values > ~60 are treated as ppm
+    Heuristic:
+      - values > ~60 are treated as ppm (already mg/L CaCO3)
       - otherwise treated as gpg and converted to ppm via *17.1
     Then convert ppm -> °dH (1 °dH ≈ 17.848 mg/L CaCO3).
     """
@@ -71,7 +71,7 @@ def _cloud_hardness_dh_from_kv(kv: dict[str, Any]) -> float | None:
         return None
 
     # Normalize to ppm (mg/L CaCO3)
-    ppm = hard / 17.1 if hard > 60 else hard * 17.1
+    ppm = hard if hard > 60 else hard * 17.1
     dh = ppm / 17.848
     # Keep one decimal like typical water hardness values
     return round(dh, 1)
@@ -125,8 +125,9 @@ SODIUM_RAW_DESC = IquaNumberDescription(
 class IquaOptionsNumber(NumberEntity):
     """A NumberEntity backed by config_entry.options.
 
-    Values are persisted in the config entry options. Updating a value will
-    trigger the integration's options update listener (reload).
+    Values are persisted in the config entry options. Entities read them live
+    via coordinator.get_option(), so a change takes effect immediately
+    (the options update listener refreshes entities without a reload).
     """
 
     _attr_has_entity_name = True
@@ -193,7 +194,6 @@ async def async_setup_entry(
             _LOGGER.debug("Failed to derive cloud hardness default: %s", err)
 
         opts[CONF_RAW_HARDNESS_DH] = cloud_dh if cloud_dh is not None else DEFAULT_RAW_HARDNESS_DH
-        changed = True
         changed = True
 
     if _get_opt_float(opts.get(CONF_SOFTENED_HARDNESS_DH)) is None:

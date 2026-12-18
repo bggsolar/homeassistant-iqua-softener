@@ -1,4 +1,54 @@
 {
+  "config": {
+    "step": {
+      "user": {
+        "title": "iQua Softener",
+        "description": "Enter your iQua credentials and the device UUID. You find the UUID at the end of the device URL in the iQua web app: {devices_url}",
+        "data": {
+          "email": "Email",
+          "password": "Password",
+          "device_uuid": "Device UUID"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate iQua",
+        "description": "The iQua cloud rejected the stored credentials for device {device_uuid}. Please enter your current login.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Invalid email or password.",
+      "cannot_connect": "Cannot reach the iQua cloud. Please try again later.",
+      "unknown": "Unexpected error, see the log."
+    },
+    "abort": {
+      "already_configured": "This device is already configured.",
+      "reauth_successful": "Re-authentication successful."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options",
+        "description": "Credentials and optional extra calculations (house water meter, daily values, mixing). Hardness and sodium are set via the device's configuration entities.",
+        "data": {
+          "email": "Email",
+          "password": "Password",
+          "device_uuid": "Device UUID",
+          "house_watermeter_entity": "House water meter (sensor)",
+          "house_watermeter_unit_mode": "House meter unit",
+          "house_watermeter_factor": "Factor to liters (only for unit = factor)",
+          "regen_self_consumption_l": "Water used per regeneration (liters)"
+        }
+      }
+    },
+    "error": {
+      "invalid_house_factor": "Please enter a valid factor > 0 (only for unit = factor)."
+    }
+  },
   "entity": {
     "binary_sensor": {
       "regeneration_running": {
