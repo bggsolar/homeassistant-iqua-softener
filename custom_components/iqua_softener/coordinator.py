@@ -999,7 +999,7 @@ class IquaSoftenerCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             # instead of retrying forever.
             raise ConfigEntryAuthFailed("Authentication failed (401). Check email/password.")
         if r.status_code != 200:
-            raise UpdateFailed(f"Login failed: HTTP {r.status_code} ({r.text[:200]})")
+            raise UpdateFailed(f"Login failed: HTTP {r.status_code}")
 
         j = r.json()
         token = j.get("access_token")

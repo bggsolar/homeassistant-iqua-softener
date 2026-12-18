@@ -360,7 +360,7 @@ class IquaBaseSensor(SensorEntity, CoordinatorEntity[IquaSoftenerCoordinator], A
         sw = _as_str(kv.get("manufacturing_information.base_software_version"))
         pwa = _as_str(kv.get("manufacturing_information.pwa"))
         # Device name (avoid UUID + avoid firmware in entity_id slug by using PWA)
-        # Example: "iQua Leycosoft Pro 9 (7383865)"
+        # Example: "iQua Leycosoft Pro 9 (1234567)"
         name = f"iQua {model} ({pwa})" if pwa else f"iQua {model}"
         return DeviceInfo(
             identifiers={(DOMAIN, self._device_uuid)},

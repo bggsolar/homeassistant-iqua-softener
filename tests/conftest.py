@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-DEVICE_UUID = "3fad8a58-1996-46ac-a676-418954ee60ac"
+DEVICE_UUID = "00000000-1111-2222-3333-444444444444"
 
 
 @pytest.fixture(autouse=True)
@@ -19,7 +19,7 @@ def make_payload(**kv_overrides: Any) -> dict[str, Any]:
     """Minimal normalized coordinator payload (as returned by _sync_update)."""
     kv: dict[str, Any] = {
         "manufacturing_information.model": "LEYCOsoft PRO",
-        "manufacturing_information.pwa": "7383865",
+        "manufacturing_information.pwa": "1234567",
         "configuration.operating_capacity_grains": 30000,
         "program.hardness_grains": 15,
         "water_usage.treated_water": 100000.0,
